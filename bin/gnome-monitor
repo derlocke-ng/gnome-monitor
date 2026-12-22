@@ -17,6 +17,10 @@
   gnome-monitor restore              re-apply the last layout (runs at login)
   gnome-monitor settings [ask-to-keep on|off] [restore-at-login on|off]
 
+A layout that may not be the one you meant (another screen of the same model, a
+mode never used before) is applied with GNOME's "Keep Changes?" dialog, which
+takes it back after 20 seconds. --temporary applies it quietly all the same.
+
 A <monitor> is a connector (DP-3), a part of its name (odyssey), its number in
 'show', or 'main'. Changes apply quietly and 'restore' puts them back at the
 next login; with 'ask-to-keep on' (or --persistent) GNOME shows its
@@ -57,14 +61,11 @@ def commit(lay, args, notes):
         say("ok — Mutter accepts this layout (nothing applied):",
             *(("    " + s) for s in gm.describe(lay, numbered=False)))
         return
-    if args.persistent:
-        method = gm.PERSISTENT
-    elif args.temporary:
-        method = gm.TEMPORARY
-    else:
-        method = gm.default_method()
+    method = lay.method(gm.PERSISTENT if args.persistent else gm.TEMPORARY if args.temporary else None)
     lay.apply(method)
     say(*gm.describe(lay))
+    if lay.doubts and method == gm.PERSISTENT and not args.persistent and not gm.ask_to_keep():
+        say("GNOME asks this time, because it may not be what you meant:", *(f"  {d}" for d in lay.doubts))
     if method == gm.PERSISTENT:
         say("applied — GNOME asks you to keep the changes (it reverts in 20 s otherwise)")
     elif gm.restore_at_login():
@@ -225,10 +226,21 @@ def cmd_restore(args):
         return
     if args.delay:
         time.sleep(args.delay)
-    cur = current()
-    lay, notes = gm.layout_from_profile(data, cur.state)
+    # At login screens turn up one after the other: wait a little for the rest.
+    # Which screen is which is not guessed here, nobody is asked.
+    end = time.monotonic() + args.wait
+    while True:
+        cur = current()
+        lay, notes = gm.layout_from_profile(data, cur.state)
+        if not (lay.missing or lay.doubts) or time.monotonic() >= end:
+            break
+        time.sleep(1)
     if not lay.logicals:
         say("none of the last layout's screens is connected")
+        return
+    if lay.doubts:
+        say("not restored, it is not certain which screen is which:", *(f"  {d}" for d in lay.doubts),
+            "  apply the layout yourself: gnome-monitor apply <profile>")
         return
     if lay.same_as(cur):
         say("the last layout is already in place")
@@ -312,6 +324,8 @@ def main(argv):
     sp = sub.add_parser("restore", help="re-apply the last layout (at login)")
     sp.add_argument("--delay", type=float, default=0, metavar="SECONDS",
                     help="wait first — the session is still settling at login")
+    sp.add_argument("--wait", type=float, default=10, metavar="SECONDS",
+                    help="how long to wait for screens that are not there yet (default: 10)")
     sp.add_argument("-n", "--dry-run", action="store_true", help="only say what would happen")
     sp.set_defaults(fn=cmd_restore)
     sp = sub.add_parser("settings", help="show or change the settings")

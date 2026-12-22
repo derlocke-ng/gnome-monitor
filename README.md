@@ -32,6 +32,10 @@ was one. Or save each arrangement once and apply it with one click.
   memory (it also survives a monitor being re-plugged)? Turn on *Ask to Keep
   Changes* in the panel's menu or `gnome-monitor settings ask-to-keep on`;
   `--persistent` / `--temporary` override it per call.
+- What may not be the layout you meant is **not** applied quietly: another
+  screen of the same model took a place, a saved mode is gone, or a screen
+  never ran at that mode before. Then GNOME asks to keep the changes, and
+  takes them back after 20 seconds. `--temporary` skips the question.
 - In the panel, **Edit** above the picture lets you drag the screens around
   like in GNOME Settings — they snap to each other — and *Apply* sends the
   arrangement to Mutter.

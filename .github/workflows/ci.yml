@@ -1,0 +1,27 @@
+name: ci
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - name: shellcheck
+        run: shellcheck -S warning install.sh tests/*.sh
+      - name: release gate — version and executable scripts
+        run: bash tests/check-version.sh
+      - name: which screen is which, and what is applied how
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-adw-1
+          python3 -m py_compile bin/gnome-monitor gui/gnome-monitor-panel lib/gnomemonitor.py
+          /usr/bin/python3 tests/layout.py
+      - name: installs, updates and uninstalls in a throwaway home
+        run: |
+          export HOME="$(mktemp -d)"
+          for a in install update; do KIWI_GUI=1 bash install.sh $a; done
+          "$HOME/.local/bin/gnome-monitor" --help >/dev/null
+          KIWI_GUI=1 bash install.sh uninstall
+          test ! -e "$HOME/.local/bin/gnome-monitor"
