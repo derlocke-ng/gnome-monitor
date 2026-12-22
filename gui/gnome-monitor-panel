@@ -618,14 +618,34 @@ class MonitorWindow(Adw.ApplicationWindow):
         if lay.same_as(self._lay):
             self._set_status(f"'{name}' is already in place.")
             return
+        if lay.doubts:
+            self._ask_doubts(name, lay, notes)
+            return
         self._commit(lay, notes, already_normalized=True)
+
+    def _ask_doubts(self, name, lay, notes):
+        """Before the switch, not after it: which screen would be which."""
+        dlg = Adw.AlertDialog(
+            heading=f"Try '{name}'?",
+            body="Your screens are not exactly the ones in this profile:\n\n"
+                 + "\n".join(f"• {d}" for d in lay.doubts)
+                 + "\n\nGNOME will ask whether to keep the layout, and takes it back "
+                   "after 20 seconds if you do not answer.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("try", "Try It")
+        dlg.set_response_appearance("try", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "try"
+                    and self._commit(lay, notes, already_normalized=True))
+        dlg.present(self)
 
     def _commit(self, lay, notes, already_normalized=False):
         """normalize + apply off the main loop; the result lands in a toast."""
         if not already_normalized:
             notes = list(notes) + lay.normalize()
         self._busy = True
-        method = gm.default_method()
+        method = lay.method()
         self._set_status("Applying…")
 
         def worker():
@@ -637,6 +657,8 @@ class MonitorWindow(Adw.ApplicationWindow):
                 GLib.idle_add(self._commit_done, msg, True)
             except gm.MonitorError as e:
                 GLib.idle_add(self._commit_done, f"Mutter refused: {e}", False)
+            except Exception as e:  # noqa: BLE001 - a full disk must not leave the window busy
+                GLib.idle_add(self._commit_done, f"Applied, but not remembered: {e}", False)
         threading.Thread(target=worker, daemon=True).start()
 
     def _commit_done(self, msg, ok):

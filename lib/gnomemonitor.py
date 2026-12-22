@@ -292,6 +292,11 @@ class Layout:
         src = state.logicals if logicals is None else logicals
         self.logicals = [Logical(l.x, l.y, l.scale, l.transform, l.primary, list(l.monitors))
                          for l in src]
+        # why this layout may not be the one that was meant: another screen
+        # took a place, a saved mode is gone, a mode never used before
+        self.doubts = []
+        # screens of a saved layout that are not connected
+        self.missing = []
 
     # ── queries ────────────────────────────────────────────────────────────
     def logical_of(self, monitor):
@@ -399,6 +404,8 @@ class Layout:
     def set_mode(self, monitor, mode):
         if not self.is_on(monitor):
             return self.on(monitor, mode)
+        if not mode.is_current and mode.id not in known_modes(monitor):
+            self.doubts.append(f"{monitor.name} has not run at {mode} before")
         monitor.mode = mode
         l = self.logical_of(monitor)
         if not any(abs(l.scale - s) < 1e-3 for s in mode.scales):
@@ -502,12 +509,19 @@ class Layout:
         return GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})",
                             (self.state.serial, method, lms, props))
 
+    def method(self, wanted=None):
+        """How to apply this layout. One that may be wrong is never applied
+        quietly unless somebody says so (wanted): GNOME asks to keep it, and
+        takes it back after 20 seconds. On a black screen nobody can."""
+        if wanted is not None:
+            return wanted
+        return PERSISTENT if self.doubts else default_method()
+
     def apply(self, method=None):
         """VERIFY only checks; TEMPORARY applies quietly, and 'restore' puts
         it back at the next login; PERSISTENT makes GNOME ask to keep the
         changes and remember them itself. None = what the user configured."""
-        if method is None:
-            method = default_method()
+        method = self.method(method)
         if not self.logicals:
             raise MonitorError("refusing to turn every screen off")
         try:
@@ -582,20 +596,24 @@ def layout_from_profile(profile, state):
     notes = []
     lay = Layout(state, logicals=[])
     lay.layout_mode = PHYSICAL if profile.get("layout_mode") == "physical" else LOGICAL
+    entries = [e for e in profile.get("monitors", []) if e.get("enabled", True)]
+    match, doubts, moved = match_monitors(entries, state.monitors)
+    lay.doubts += doubts
+    notes += doubts + moved
     free = list(state.monitors)
     groups = {}
-    for e in profile.get("monitors", []):
-        if not e.get("enabled", True):
-            continue
-        label = e.get("product") or e.get("name") or e.get("connector", "?")
-        m = _match_monitor(e, free)
+    for i, e in enumerate(entries):
+        label = entry_label(e)
+        m = match.get(i)
         if not m:
             notes.append(f"{label} is not connected — skipped")
+            lay.missing.append(label)
             continue
         free.remove(m)
         mode = m.find_mode_id(e.get("mode")) or m.preferred_mode or m.modes[0]
         if mode.id != e.get("mode"):
             notes.append(f"{m.name}: {e.get('mode')} is not available, using {mode}")
+            lay.doubts.append(notes[-1])
         m.mode = mode
         scale = float(e.get("scale", mode.preferred_scale))
         if not any(abs(scale - s) < 1e-3 for s in mode.scales):
@@ -623,18 +641,85 @@ def layout_from_profile(profile, state):
     return lay, notes
 
 
-def _match_monitor(entry, candidates):
-    spec = (entry.get("vendor"), entry.get("product"), entry.get("serial"))
-    hits = [m for m in candidates if (m.vendor, m.product, m.serial) == spec]
-    if not hits:   # some screens report another serial on another port
-        hits = [m for m in candidates if (m.vendor, m.product) == spec[:2]]
-    if len(hits) > 1:
-        same_port = [m for m in hits if m.connector == entry.get("connector")]
-        hits = same_port or hits
-    return hits[0] if hits else None
+def entry_label(entry):
+    return entry.get("product") or entry.get("name") or entry.get("connector", "?")
+
+
+def match_monitors(entries, monitors):
+    """Which connected screen is which saved one: ({index: Monitor}, doubts,
+    notes).
+
+    The certain ones first, so that a screen that only resembles an entry does
+    not take the place of the one it belongs to. Then what is left: some
+    screens report another serial on another port, so the same model counts, and
+    where only one of a model is saved and one is connected, that is it. With
+    several alike it is a guess, by the port or, at last, by the order: a
+    doubt."""
+    match, doubts, notes, free = {}, [], [], list(monitors)
+
+    def spec(e, n):
+        return (e.get("vendor"), e.get("product"), e.get("serial"))[:n]
+
+    def candidates(e, n):
+        return [m for m in free if (m.vendor, m.product, m.serial)[:n] == spec(e, n)]
+
+    def take(i, m):
+        match[i] = m
+        free.remove(m)
+
+    def port(e, hits):
+        return next((m for m in hits if m.connector == e.get("connector")), None)
+
+    # 1. vendor, product and serial, one of a kind on both sides
+    for i, e in enumerate(entries):
+        hits = candidates(e, 3)
+        if len(hits) == 1 and sum(spec(o, 3) == spec(e, 3) for o in entries) == 1:
+            take(i, hits[0])
+    # 2. twins (the same serial, or none): the port tells them apart, if every
+    #    one of them is where it was
+    for i, e in enumerate(entries):
+        if i not in match and (m := port(e, candidates(e, 3))):
+            take(i, m)
+    # 3. guesses
+    for n in (3, 2):
+        for i, e in enumerate(entries):
+            if i in match:
+                continue
+            hits = candidates(e, n)
+            if not hits:
+                continue
+            m = port(e, hits) or hits[0]
+            model = spec(e, 2)
+            only = (sum(spec(o, 2) == model for o in entries) == 1
+                    and sum((o.vendor, o.product) == model for o in monitors) == 1)
+            take(i, m)
+            where = f"{entry_label(e)} ({e.get('connector', '?')}) is taken to be the one at {m.connector}"
+            if only:
+                notes.append(f"{where}: the only one of its model, with another serial number")
+            else:
+                doubts.append(f"{where}, but there are several alike: it may be the wrong one")
+    return match, doubts, notes
 
 
 # ── files ─────────────────────────────────────────────────────────────────────
+
+def write_file(path, text):
+    """Whole or not at all: a full disk leaves the old file."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
 
 def check_name(name):
     if not NAME_RE.match(name or ""):
@@ -665,12 +750,9 @@ def load_profile(name):
 
 
 def save_profile(name, layout):
-    os.makedirs(PROFILES_DIR, exist_ok=True)
     data = layout.to_profile()
     data["name"] = check_name(name)
-    with open(profile_path(name), "w") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
+    write_file(profile_path(name), json.dumps(data, indent=2) + "\n")
     return data
 
 
@@ -714,25 +796,24 @@ def remember(layout):
                      "scale": l.scale, "transform": TRANSFORMS[l.transform],
                      "x": l.x, "y": l.y, "primary": l.primary,
                      "neighbours": {k: v for k, v in positions.items() if k != m.key}}
+            entry["modes"] = sorted(known_modes(m) - {None} | {m.mode.id})
             if seen.get(m.key) != entry:
                 seen[m.key] = entry
                 changed = True
     if changed:
-        os.makedirs(CONF_DIR, exist_ok=True)
-        tmp = LAST_SEEN_FILE + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(seen, fh, indent=2)
-        os.replace(tmp, LAST_SEEN_FILE)
+        write_file(LAST_SEEN_FILE, json.dumps(seen, indent=2))
+
+
+def known_modes(monitor):
+    """Modes this screen has shown a picture at, as far as we have seen."""
+    seen = load_last_seen().get(monitor.key, {})
+    return set(seen.get("modes", [])) | {seen.get("mode")}
 
 
 def save_last_applied(layout):
     data = layout.to_profile()
     data["applied"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    os.makedirs(CONF_DIR, exist_ok=True)
-    tmp = LAST_APPLIED_FILE + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(data, fh, indent=2)
-    os.replace(tmp, LAST_APPLIED_FILE)
+    write_file(LAST_APPLIED_FILE, json.dumps(data, indent=2))
 
 
 def load_last_applied():
@@ -819,8 +900,7 @@ def conf_set(key, value):
             found = True
     if not found:
         lines.append(f"{key}={value}\n")
-    with open(CONF_FILE, "w") as fh:
-        fh.writelines(lines)
+    write_file(CONF_FILE, "".join(lines))
 
 
 # ── keyboard shortcuts ────────────────────────────────────────────────────────
