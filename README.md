@@ -12,6 +12,8 @@ the other machine needs the 4K too, switch it off here, work, switch it back
 on — it comes back where it was, at the mode it had, as the main screen if it
 was one. Or save each arrangement once and apply it with one click.
 
+![The panel: the layout drawn to scale, a row for each screen, the saved profiles](docs/images/gnome-monitor-panel.png)
+
 ## How it works
 
 - Talks to **Mutter's `org.gnome.Mutter.DisplayConfig`** D-Bus API, the same

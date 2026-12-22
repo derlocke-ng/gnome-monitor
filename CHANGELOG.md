@@ -2,6 +2,10 @@
 
 Releases before 0.4.0 are described by their commits.
 
+## 0.4.1 — unreleased
+
+- **Pictures** in Kiwi Apps, on the app's page.
+
 ## 0.4.0 — 2026-12-22
 
 **A layout that may be the wrong one is no longer applied without asking.**
