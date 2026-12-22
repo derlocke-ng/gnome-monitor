@@ -2,7 +2,7 @@
 
 Releases before 0.4.0 are described by their commits.
 
-## 0.4.1 — unreleased
+## 0.4.1 — 2026-12-22
 
 - **Pictures** in Kiwi Apps, on the app's page.
 
